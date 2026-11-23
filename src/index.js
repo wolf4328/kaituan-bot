@@ -13,7 +13,7 @@ const { Client, GatewayIntentBits, Events, Partials } = await import('discord.js
 const { commands } = await import('./commands.js');
 const { onInteraction } = await import('./handlers.js');
 const { sb, q, getSettings, getGame } = await import('./db.js');
-const { closePoll, nudge, loadPoll, postInThread, refreshOverview } = await import('./actions.js');
+const { closePoll, nudge, loadPoll, postInThread, refreshOverview, postDigest } = await import('./actions.js');
 
 if (!process.env.DISCORD_TOKEN) { console.error('缺少 DISCORD_TOKEN，請檢查 .env'); process.exit(1); }
 
@@ -43,6 +43,7 @@ client.on(Events.Error, (e) => console.error('Discord 錯誤', e));
 
 // ─── 每分鐘檢查一次：截止投票、催填、開打前提醒 ───
 let running = false;
+let digestDone = null;
 async function tick() {
   if (running) return;
   running = true;
@@ -64,13 +65,16 @@ async function tick() {
     for (const ev of evs) {
       const s = await getSettings(ev.guild_id);
       const start = new Date(ev.starts_at).getTime();
-      if (start - s.remind_minutes * 60000 > now.getTime()) continue;
+      const lead = ev.remind_minutes ?? s.remind_minutes;
+      if (lead === 0) { await sb.from('events').update({ reminded: true }).eq('id', ev.id); continue; }
+      if (start - lead * 60000 > now.getTime()) continue;
       // 先標記再發，避免重開機時重複提醒
       const marked = await q(sb.from('events').update({ reminded: true }).eq('id', ev.id).eq('reminded', false).select());
       if (!marked.length) continue;
       const g = await getGame(ev.game_id);
       if (!g) continue;
-      const mins = Math.max(0, Math.round((start - now.getTime()) / 60000));
+      // 用無條件進位，30 分鐘前提醒就會寫「再 30 分鐘」，不會變成 29
+      const mins = Math.max(0, Math.ceil((start - now.getTime()) / 60000));
       const ids = [...ev.players];
       const ch = await client.channels.fetch(ev.channel_id).catch(() => null);
       const payload = {
@@ -79,6 +83,13 @@ async function tick() {
       };
       if (ch && ev.message_id) await ch.send({ ...payload, reply: { messageReference: ev.message_id, failIfNotExists: false } }).catch(() => postInThread(client, ev, payload));
       else await postInThread(client, ev, payload);
+    }
+    // 每天 17:30（台灣時間）發近期行程
+    const tw = new Date(now.getTime() + 8 * 3600000);
+    const today = tw.toISOString().slice(0, 10);
+    if (tw.getUTCHours() === 17 && tw.getUTCMinutes() >= 30 && tw.getUTCMinutes() < 35 && digestDone !== today) {
+      digestDone = today;
+      for (const g of client.guilds.cache.values()) await postDigest(client, g.id).catch((e) => console.error('近期行程發送失敗', e.message));
     }
     // 每小時更新一次總覽，讓過期的場次自動消失
     if (now.getMinutes() === 0) {

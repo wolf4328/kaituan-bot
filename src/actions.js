@@ -1,7 +1,7 @@
 import { ActionRowBuilder, ButtonBuilder, ButtonStyle, PermissionFlagsBits } from 'discord.js';
-import { sb, q, getSettings, getGames, getGame } from './db.js';
+import { sb, q, getSettings, getGames, getGame, insertEvent } from './db.js';
 import { loadPoll, pending, suggest, status, yesOn } from './logic.js';
-import { pollMessage, planPanel, eventMessage, overviewMessage, msgLink } from './render.js';
+import { pollMessage, planPanel, eventMessage, overviewMessage, digestMessage, msgLink } from './render.js';
 import { full, dayLabel, ts } from './time.js';
 
 export async function fetchMessage(client, channelId, messageId) {
@@ -86,11 +86,14 @@ export async function createEventsFromPlan(client, d) {
     let note = null;
     if (game.mode === 'all' && st.missing.length) note = `缺 ${st.missing.map((u) => `<@${u}>`).join('、')}，照開`;
     else if (st.s === 'no') note = '人數未達條件，照開';
-    const ev = await q(sb.from('events').insert({
+    // 人數上限 = 當初 @ 的人數（不是遊戲預設的上限）
+    const cap = d.poll.member_ids.length || game.cap;
+    const rm = d.poll.remind_minutes ?? null;
+    const ev = await insertEvent({
       guild_id: d.poll.guild_id, channel_id: settings.channel_id || d.poll.channel_id, poll_id: d.poll.id,
-      game_id: game.id, starts_at: p.starts_at, players: yes.slice(0, game.cap), bench: yes.slice(game.cap),
-      note, created_by: d.poll.created_by,
-    }).select().single());
+      game_id: game.id, starts_at: p.starts_at, players: yes.slice(0, cap), bench: yes.slice(cap),
+      note, created_by: d.poll.created_by, cap, ...(rm != null ? { remind_minutes: rm } : {}), ...(rm === 0 ? { reminded: true } : {}),
+    });
     await postEvent(client, ev, game, settings, `${ev.players.map((u) => `<@${u}>`).join(' ')} 新場次成團！投「可以」的人已經自動加入，不用再按參加。`, ev.players);
     created.push(ev);
   }
@@ -161,6 +164,23 @@ export async function refreshOverview(client, guildId) {
     await m.pin().catch(() => {});
     await q(sb.from('settings').update({ overview_message_id: m.id }).eq('guild_id', guildId));
   }
+}
+
+// 每天 17:30 發一則「最近開團行程」，並刪掉前一天那則，避免洗版
+export async function postDigest(client, guildId) {
+  const settings = await getSettings(guildId);
+  if (!settings.channel_id) return;
+  const now = new Date();
+  const until = new Date(now.getTime() + 7 * 86400000).toISOString();
+  const events = await q(sb.from('events').select('*').eq('guild_id', guildId).eq('status', 'active').gte('starts_at', now.toISOString()).lte('starts_at', until).order('starts_at'));
+  const ch = await client.channels.fetch(settings.channel_id).catch(() => null);
+  if (!ch) return;
+  const old = settings.digest_message_id ? await ch.messages.fetch(settings.digest_message_id).catch(() => null) : null;
+  if (old) await old.delete().catch(() => {});
+  if (!events.length) { await sb.from('settings').update({ digest_message_id: null }).eq('guild_id', guildId); return; }
+  const games = await getGames(guildId);
+  const msg = await ch.send(digestMessage(events, Object.fromEntries(games.map((g) => [g.id, g])), guildId)).catch(() => null);
+  if (msg) await sb.from('settings').update({ digest_message_id: msg.id }).eq('guild_id', guildId);
 }
 
 // 固定團身分組：有在任何一款遊戲團員名單裡的人就給（不會自動拿掉）

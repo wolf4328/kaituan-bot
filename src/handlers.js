@@ -3,13 +3,13 @@ import {
   ModalBuilder, TextInputBuilder, TextInputStyle, EmbedBuilder, MessageFlags, PermissionFlagsBits, AttachmentBuilder,
   ChannelSelectMenuBuilder, RoleSelectMenuBuilder, ChannelType,
 } from 'discord.js';
-import { sb, q, getSettings, setSettings, getGames, getGame, latestPoll, getEvent } from './db.js';
+import { sb, q, getSettings, setSettings, getGames, getGame, latestPoll, getEvent, insertEvent, capOf } from './db.js';
 import {
   dm, nudge, closePoll, sendPlan, createEventsFromPlan, postEvent, refreshEventMessage, refreshPollMessage,
   refreshOverview, postInThread, syncRole, fetchMessage, checkPerms,
 } from './actions.js';
 import { loadPoll, status, defaultPickTime, gameLabel, yesOn, pending } from './logic.js';
-import { votePanel, planPanel, eventMessage, pollMessage, whoPanel, msgLink, SKY } from './render.js';
+import { votePanel, planPanel, eventMessage, pollMessage, whoPanel, msgLink, SKY, REMIND_OPTS, remindText } from './render.js';
 import {
   tp, mk, ymd, fromYmd, dayLabel, hm, full, ts, addDays, todayStart, parseHM, parseMD, withTime, pad, WD,
 } from './time.js';
@@ -396,6 +396,7 @@ function quickView(qd, game, note = '') {
   const embed = new EmbedBuilder().setColor(SKY).setTitle(`⚡ 直接開團｜${game.name}`).setDescription([
     `📅 **時間**　${full(qd.when)}`,
     `👥 **要 @ 的人 ${qd.players.length} 人**　${qd.players.map((u) => `<@${u}>`).join(' ') || '（不 @ 任何人）'}`,
+    `🔔 **提前通知**　${remindText(qd.remind ?? qd.remindDefault ?? 30)}`,
     `✅ **自動加入參加**　${qd.autoJoin ? '是，勾選的人直接列入「已參加」，不用自己按' : '否，只 @ 通知，要來的人自己按「參加」'}`,
     '', '-# 預設帶入這款遊戲的團員。可以用「從身分組加人」一次加一整個身分組。', note,
   ].filter((x) => x !== '').join('\n'));
@@ -404,6 +405,8 @@ function quickView(qd, game, note = '') {
     content: '', embeds: [embed],
     components: [
       new ActionRowBuilder().addComponents(sel),
+      new ActionRowBuilder().addComponents(new StringSelectMenuBuilder().setCustomId('quick:remind')
+        .addOptions(REMIND_OPTS.map(([v, l]) => ({ label: `提前通知：${l}`, value: String(v), emoji: '🔔', default: v === (qd.remind ?? qd.remindDefault ?? 30) })))),
       new ActionRowBuilder().addComponents(
         new ButtonBuilder().setCustomId('quick:role').setLabel('從身分組加人').setEmoji('👥').setStyle(ButtonStyle.Secondary),
         new ButtonBuilder().setCustomId('quick:auto').setLabel(qd.autoJoin ? '改成：只 @ 不自動加入' : '改成：自動加入參加').setEmoji('🔁').setStyle(ButtonStyle.Secondary),
@@ -421,6 +424,7 @@ async function quickComponent(i, act) {
   if (act === 'cancel') { quick.delete(i.user.id); return i.update({ content: '已取消。', embeds: [], components: [] }); }
   if (act === 'members') qd.players = i.values;
   if (act === 'auto') qd.autoJoin = !qd.autoJoin;
+  if (act === 'remind') qd.remind = Number(i.values[0]);
   if (act === 'role') {
     return i.reply({ content: '選一個身分組，裡面的人會**加進**名單（原本勾的人會保留）。', flags: E,
       components: [new ActionRowBuilder().addComponents(new RoleSelectMenuBuilder().setCustomId('quick:rolesel').setPlaceholder('選擇身分組'))] });
@@ -441,9 +445,12 @@ async function quickComponent(i, act) {
     try { checkPerms(ch); } catch (e) { return i.update(quickView(qd, game, `⚠️ ${e.message}`)); }
     await i.deferUpdate();
     const ids = [...new Set(qd.players)];
-    const players = qd.autoJoin ? ids.slice(0, game.cap) : [];
-    const bench = qd.autoJoin ? ids.slice(game.cap) : [];
-    const ev = await q(sb.from('events').insert({ guild_id: qd.guildId, channel_id: settings.channel_id, game_id: game.id, starts_at: qd.when, created_by: i.user.id, players, bench }).select().single());
+    const cap = ids.length || game.cap;
+    const players = qd.autoJoin ? ids.slice(0, cap) : [];
+    const bench = qd.autoJoin ? ids.slice(cap) : [];
+    const rm = qd.remind ?? null;
+    const ev = await insertEvent({ guild_id: qd.guildId, channel_id: settings.channel_id, game_id: game.id, starts_at: qd.when, created_by: i.user.id, players, bench, cap,
+      ...(rm != null ? { remind_minutes: rm } : {}), ...(rm === 0 ? { reminded: true } : {}) });
     const text = ids.length
       ? `${ids.map((u) => `<@${u}>`).join(' ')} ${qd.autoJoin ? '開團囉！已經幫大家報名了，不能來的按「取消」。' : '新場次！要來的按「參加」。'}`
       : '新場次！要來的按「參加」。';
@@ -653,7 +660,7 @@ async function eventCmd(i, sub, settings) {
     const when = withTime(date, t);
     if (when.getTime() < Date.now()) return i.reply({ content: '這個時間已經過了。', flags: E });
     const mem = (await q(sb.from('game_members').select('user_id').eq('game_id', g.id))).map((m) => m.user_id);
-    const qd = { guildId: i.guildId, gameId: g.id, when: when.toISOString(), players: mem.slice(0, 25), autoJoin: true };
+    const qd = { guildId: i.guildId, gameId: g.id, when: when.toISOString(), players: mem.slice(0, 25), autoJoin: true, remindDefault: settings.remind_minutes };
     await i.reply({ ...quickView(qd, g), flags: E });
     qd.panel = i;
     quick.set(i.user.id, qd);
@@ -967,6 +974,12 @@ async function component(i) {
     if (!(await canManagePoll(i, d.poll))) return i.reply({ content: '只有開團人或管理員能調整排程。', flags: E });
     if (d.poll.status === 'done') return i.update(planPanel(d));
     if (act === 'refresh') return i.update(planPanel(d));
+    if (act === 'remind') {
+      const v = Number(i.values[0]);
+      const { error } = await sb.from('polls').update({ remind_minutes: v }).eq('id', arg);
+      if (error) return i.update(planPanel(d, '⚠️ 資料庫還沒更新，請先到 Supabase 執行新的 SQL（我給你的那段），才能選提前通知。'));
+      return i.update(planPanel(await loadPoll(arg), `🔔 提前通知改成：${remindText(v)}`));
+    }
     if (act === 'pick') {
       const want = new Set(i.values);
       const keep = d.picks.filter((p) => want.has(`${p.slot_id}|${p.game_id}`));
@@ -1046,7 +1059,7 @@ async function component(i) {
     const me = i.user.id;
     if (act === 'join') {
       if (ev.players.includes(me) || ev.bench.includes(me)) return i.reply({ content: '你已經在名單裡了 👍', flags: E });
-      const toBench = ev.players.length >= g.cap;
+      const toBench = ev.players.length >= capOf(ev, g);
       const upd = await q(sb.from('events').update(toBench ? { bench: [...ev.bench, me] } : { players: [...ev.players, me] }).eq('id', ev.id).select().single());
       await i.update(eventMessage(upd, g, settings));
       if (toBench) await i.followUp({ content: '人數已滿，你先排進候補，有人取消會自動遞補並私訊你。', flags: E });

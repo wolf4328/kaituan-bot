@@ -3,6 +3,7 @@ import {
 } from 'discord.js';
 import { dayLabel, hm, full, ts } from './time.js';
 import { status, pending, yesOn, gameLabel } from './logic.js';
+import { capOf } from './db.js';
 
 export const SKY = 0x38bdf8;
 export const SKY_DARK = 0x0284c7;
@@ -160,6 +161,9 @@ export function planPanel(d, note = '') {
         new StringSelectMenuBuilder().setCustomId(`plan:ask:${poll.id}`).setPlaceholder('💬 私訊追問缺的人…').addOptions(askOptions.slice(0, 25)),
       ));
     }
+    const rm = poll.remind_minutes ?? d.remindDefault ?? 30;
+    comps.push(new ActionRowBuilder().addComponents(new StringSelectMenuBuilder().setCustomId(`plan:remind:${poll.id}`)
+      .addOptions(REMIND_OPTS.map(([v, l]) => ({ label: `提前通知：${l}`, value: String(v), emoji: '🔔', default: v === rm })))));
     comps.push(new ActionRowBuilder().addComponents(
       new ButtonBuilder().setCustomId(`plan:time:${poll.id}`).setLabel('調整時間').setEmoji('🕘').setStyle(ButtonStyle.Secondary).setDisabled(!picks.length),
       new ButtonBuilder().setCustomId(`plan:ok:${poll.id}`).setLabel(`確認開這 ${picks.length} 場`).setStyle(ButtonStyle.Success).setDisabled(!picks.length),
@@ -169,10 +173,13 @@ export function planPanel(d, note = '') {
   return { embeds: [embed], components: comps };
 }
 
+export const REMIND_OPTS = [[10, '開打前 10 分鐘'], [15, '開打前 15 分鐘'], [30, '開打前 30 分鐘'], [60, '開打前 1 小時'], [120, '開打前 2 小時'], [0, '不提醒']];
+export const remindText = (m) => (m === 0 ? '不提醒' : m >= 60 && m % 60 === 0 ? `${m / 60} 小時前` : `${m} 分鐘前`);
+
 // ─── 場次卡 ───
 export function eventMessage(ev, game, settings) {
   const cancelled = ev.status === 'cancelled';
-  const need = game.mode === 'all' ? `${ev.players.length}（全員制）` : `${ev.players.length}/${game.cap}`;
+  const need = `${ev.players.length}/${capOf(ev, game)}`;
   const embed = new EmbedBuilder()
     .setColor(cancelled ? 0x64748b : SKY_DARK)
     .setTitle(cancelled ? `❌ 已取消｜${game.name}` : game.name)
@@ -180,7 +187,7 @@ export function eventMessage(ev, game, settings) {
     .addFields(
       { name: '時間', value: `${ts(ev.starts_at, 'F')}（${ts(ev.starts_at, 'R')}）` },
       { name: '開團人', value: at(ev.created_by) },
-      { name: '提前通知', value: `${settings.remind_minutes} 分鐘前`, inline: true },
+      { name: '提前通知', value: remindText(ev.remind_minutes ?? settings.remind_minutes), inline: true },
       { name: '人數', value: need, inline: true },
       { name: '候補人數', value: String(ev.bench.length), inline: true },
       { name: '已參加用戶', value: ev.players.map(at).join('\n') || '—' },
@@ -197,12 +204,41 @@ export function eventMessage(ev, game, settings) {
   return { embeds: [embed], components: comps };
 }
 
+// ─── 每天的近期行程提醒 ───
+export function digestMessage(events, gamesById, guildId) {
+  const WDN = '日一二三四五六';
+  const today = tpDay(new Date());
+  const groups = new Map();
+  for (const e of events) {
+    const g = gamesById[e.game_id];
+    if (!g) continue;
+    const k = tpDay(e.starts_at);
+    if (!groups.has(k)) groups.set(k, []);
+    groups.get(k).push({ e, g });
+  }
+  const lines = [];
+  for (const [k, list] of groups) {
+    const [y, m, dd, wd] = k.split('-').map(Number);
+    const diff = Math.round((Date.UTC(y, m - 1, dd) - Date.UTC(...today.split('-').slice(0, 3).map((x, i) => (i === 1 ? x - 1 : +x)))) / 86400000);
+    const tag = diff === 0 ? '今天' : diff === 1 ? '明天' : `星期${WDN[wd]}`;
+    lines.push(`**${tag}　${m}/${dd}**`);
+    for (const { e, g } of list) {
+      const link = e.message_id ? `[${g.name}](${msgLink(guildId, e.channel_id, e.message_id)})` : g.name;
+      lines.push(`> \`${hm(e.starts_at)}\`　${link}　${e.players.length}/${capOf(e, g)} 人・${ts(e.starts_at, 'R')}`);
+    }
+    lines.push('');
+  }
+  return { embeds: [new EmbedBuilder().setColor(SKY).setTitle('📅 最近開團行程').setDescription(['未來 7 天的場次，點遊戲名稱可以跳到場次卡。', '', ...lines].join('\n').slice(0, 4096))
+    .setFooter({ text: '每天 17:30 自動更新 · 想看整個月打 /月曆' })] };
+}
+function tpDay(date) { const d = new Date(new Date(date).getTime() + 8 * 3600000); return `${d.getUTCFullYear()}-${d.getUTCMonth() + 1}-${d.getUTCDate()}-${d.getUTCDay()}`; }
+
 // ─── 場次總覽（建議釘選）───
 export function overviewMessage(events, gamesById) {
   const lines = events.map((e) => {
     const g = gamesById[e.game_id];
     if (!g) return null;
-    const cnt = g.mode === 'all' ? `${e.players.length} 人` : `${e.players.length}/${g.cap}`;
+    const cnt = `${e.players.length}/${capOf(e, g)}`;
     return `**${dayLabel(e.starts_at)} ${hm(e.starts_at)}**　${g.name}　${cnt}${e.note ? `\n　⚠️ ${e.note}` : ''}`;
   }).filter(Boolean);
   const embed = new EmbedBuilder().setColor(GOLD).setTitle('📅 場次總覽')

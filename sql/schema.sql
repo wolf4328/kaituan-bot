@@ -112,3 +112,13 @@ alter table votes enable row level security;
 alter table plan_picks enable row level security;
 alter table asks enable row level security;
 alter table events enable row level security;
+
+-- 後續新增的欄位
+alter table events add column if not exists cap int;
+alter table events add column if not exists remind_minutes int;
+alter table polls add column if not exists remind_minutes int;
+alter table settings add column if not exists digest_message_id text;
+alter table settings add column if not exists organizer_role_id text;
+-- 已經成團的場次：人數上限改成當初投票 @ 的人數
+update events e set cap = cardinality(p.member_ids) from polls p where e.poll_id = p.id and e.cap is null;
+notify pgrst, 'reload schema';

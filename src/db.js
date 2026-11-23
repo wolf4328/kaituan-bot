@@ -47,3 +47,16 @@ export async function latestPoll(guildId, statuses = ['open', 'closed']) {
   const rows = await q(sb.from('polls').select('*').eq('guild_id', guildId).in('status', statuses).order('created_at', { ascending: false }).limit(1));
   return rows[0] || null;
 }
+
+// 新增場次；如果資料庫還沒加新欄位（cap、remind_minutes），自動改用舊格式，機器人不會壞
+export async function insertEvent(row) {
+  const { data, error } = await sb.from('events').insert(row).select().single();
+  if (!error) return data;
+  if (/cap|remind_minutes/.test(error.message)) {
+    const { cap, remind_minutes, ...old } = row;
+    console.warn('⚠️ events 表缺少新欄位，請到 Supabase 執行 sql/2026-11-23.sql');
+    return q(sb.from('events').insert(old).select().single());
+  }
+  throw new Error(`資料庫錯誤：${error.message}`);
+}
+export const capOf = (ev, game) => ev.cap || game.cap;

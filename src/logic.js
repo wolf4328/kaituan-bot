@@ -1,4 +1,4 @@
-import { q, sb, getPoll, getSlots, getVotes, getMembers, getPicks } from './db.js';
+import { q, sb, getPoll, getSlots, getVotes, getMembers, getPicks, getSettings } from './db.js';
 import { hm } from './time.js';
 
 // 一次載入某個投票需要的所有資料
@@ -6,10 +6,11 @@ export async function loadPoll(pollId) {
   // 能同時查的一起查，減少等待時間
   const [poll, slots, picks] = await Promise.all([getPoll(pollId), getSlots(pollId), getPicks(pollId)]);
   if (!poll) return null;
-  const [votes, games, members] = await Promise.all([
+  const [votes, games, members, settings] = await Promise.all([
     getVotes(slots.map((s) => s.id)),
     poll.game_ids.length ? q(sb.from('games').select('*').in('id', poll.game_ids)) : [],
     getMembers(poll.game_ids),
+    getSettings(poll.guild_id),
   ]);
   games.sort((a, b) => poll.game_ids.indexOf(a.id) - poll.game_ids.indexOf(b.id));
   // vote[slotId][userId] = 'y' | 'n'
@@ -23,7 +24,7 @@ export async function loadPoll(pollId) {
     roster[m.game_id].ids.push(m.user_id);
     if (m.required) roster[m.game_id].required.push(m.user_id);
   }
-  return { poll, slots, vote, games, roster, picks };
+  return { poll, slots, vote, games, roster, picks, remindDefault: settings.remind_minutes };
 }
 
 export const yesOn = (d, slotId) => Object.entries(d.vote[slotId] || {}).filter(([, v]) => v === 'y').map(([u]) => u);
