@@ -3,7 +3,7 @@ import {
   ModalBuilder, TextInputBuilder, TextInputStyle, EmbedBuilder, MessageFlags, PermissionFlagsBits, AttachmentBuilder,
   ChannelSelectMenuBuilder, RoleSelectMenuBuilder, ChannelType,
 } from 'discord.js';
-import { sb, q, getSettings, setSettings, getGames, getGame, latestPoll, getEvent, insertEvent, capOf } from './db.js';
+import { sb, q, getSettings, setSettings, getGames, getGame, latestPoll, getEvent, insertEvent, capOf, OPEN_CAP } from './db.js';
 import {
   dm, nudge, closePoll, sendPlan, createEventsFromPlan, postEvent, refreshEventMessage, refreshPollMessage,
   refreshOverview, postInThread, syncRole, fetchMessage, checkPerms,
@@ -103,7 +103,7 @@ async function autocomplete(i) {
       .slice(0, 24).map((g) => ({ name: g.name.slice(0, 100), value: g.id }));
     const typed = String(f.value || '').trim();
     const exact = games.some((g) => g.name.toLowerCase() === kw || (g.short || '').toLowerCase() === kw);
-    if (i.commandName === '開團' && typed && !exact) opts.push({ name: `＋ 新遊戲：${typed}`.slice(0, 100), value: typed.slice(0, 100) });
+    if ((i.commandName === '開團' || (i.commandName === '場次' && i.options.getSubcommand(false) === '直接開')) && typed && !exact) opts.push({ name: `＋ 新遊戲：${typed}`.slice(0, 100), value: typed.slice(0, 100) });
     return i.respond(opts.slice(0, 25));
   }
   if (f.name === '投票') {
@@ -398,7 +398,7 @@ function quickView(qd, game, note = '') {
     `👥 **要 @ 的人 ${qd.players.length} 人**　${qd.players.map((u) => `<@${u}>`).join(' ') || '（不 @ 任何人）'}`,
     `🔔 **提前通知**　${remindText(qd.remind ?? qd.remindDefault ?? 30)}`,
     `✅ **自動加入參加**　${qd.autoJoin ? '是，勾選的人直接列入「已參加」，不用自己按' : '否，只 @ 通知，要來的人自己按「參加」'}`,
-    '', '-# 預設帶入這款遊戲的團員。可以用「從身分組加人」一次加一整個身分組。', note,
+    '', '-# 勾選的人會被 @ 通知。其他人也可以自己按「參加」，人數不限。', note,
   ].filter((x) => x !== '').join('\n'));
   if (game.image_url) embed.setThumbnail(game.image_url);
   return {
@@ -445,9 +445,9 @@ async function quickComponent(i, act) {
     try { checkPerms(ch); } catch (e) { return i.update(quickView(qd, game, `⚠️ ${e.message}`)); }
     await i.deferUpdate();
     const ids = [...new Set(qd.players)];
-    const cap = ids.length || game.cap;
-    const players = qd.autoJoin ? ids.slice(0, cap) : [];
-    const bench = qd.autoJoin ? ids.slice(cap) : [];
+    const cap = OPEN_CAP; // 直接開的場次不限人數，大家自由參加／取消
+    const players = qd.autoJoin ? ids : [];
+    const bench = [];
     const rm = qd.remind ?? null;
     const ev = await insertEvent({ guild_id: qd.guildId, channel_id: settings.channel_id, game_id: game.id, starts_at: qd.when, created_by: i.user.id, players, bench, cap,
       ...(rm != null ? { remind_minutes: rm } : {}), ...(rm === 0 ? { reminded: true } : {}) });
@@ -461,6 +461,15 @@ async function quickComponent(i, act) {
   }
   qd.panel = i;
   return i.update(quickView(qd, game));
+}
+
+// 只找完全同名（或從選單選的）的遊戲，避免打新名字時被模糊比對成別款
+async function pickGameExact(i) {
+  const v = (i.options.getString('遊戲') || '').trim();
+  if (!v) throw new Error('請輸入遊戲名稱');
+  if (UUID.test(v)) { const g = await getGame(v); if (g && g.guild_id === i.guildId) return g; }
+  const norm = (x) => (x || '').toLowerCase().replace(/[\s\-_]+/g, '');
+  return (await getGames(i.guildId)).find((g) => norm(g.name) === norm(v) || norm(g.short) === norm(v)) || null;
 }
 
 async function pickOrCreateGame(i) {
@@ -653,15 +662,21 @@ async function sendDraft(i, draft, settings) {
 async function eventCmd(i, sub, settings) {
   if (sub === '直接開') {
     if (!settings.channel_id) return i.reply({ content: '請先用 `/設定` 指定開團頻道。', flags: E });
-    const g = await pickGame(i);
-    if (!g) return i.reply({ content: NO_GAME, flags: E });
     const date = parseMD(i.options.getString('日期')); const t = parseHM(i.options.getString('時間'));
     if (!date || !t) return i.reply({ content: '日期或時間格式不對，例如日期 `11/22`、時間 `21:00`。', flags: E });
     const when = withTime(date, t);
     if (when.getTime() < Date.now()) return i.reply({ content: '這個時間已經過了。', flags: E });
+    await i.deferReply({ flags: E });
+    i.reply = (p) => i.editReply(p);
+    // 找不到就直接建立新遊戲（不記團員、不設全員制）
+    const g = (await pickGameExact(i)) || await q(sb.from('games').insert({ guild_id: i.guildId, name: (i.options.getString('遊戲') || '').trim().slice(0, 60), mode: 'min', min_players: 1, cap: 25, weekly_target: 0 }).select().single());
+    const coverIn = i.options.getString('封面');
+    if (coverIn || !g.image_url) {
+      try { g.image_url = await resolveCover(g, coverIn); await q(sb.from('games').update({ image_url: g.image_url }).eq('id', g.id)); } catch (e) { console.warn('封面處理失敗', e.message); }
+    }
     const mem = (await q(sb.from('game_members').select('user_id').eq('game_id', g.id))).map((m) => m.user_id);
     const qd = { guildId: i.guildId, gameId: g.id, when: when.toISOString(), players: mem.slice(0, 25), autoJoin: true, remindDefault: settings.remind_minutes };
-    await i.reply({ ...quickView(qd, g), flags: E });
+    await i.editReply(quickView(qd, g));
     qd.panel = i;
     quick.set(i.user.id, qd);
     return;

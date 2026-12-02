@@ -3,7 +3,7 @@ import {
 } from 'discord.js';
 import { dayLabel, hm, full, ts } from './time.js';
 import { status, pending, yesOn, gameLabel } from './logic.js';
-import { capOf } from './db.js';
+import { capOf, countText } from './db.js';
 
 export const SKY = 0x38bdf8;
 export const SKY_DARK = 0x0284c7;
@@ -179,7 +179,7 @@ export const remindText = (m) => (m === 0 ? '不提醒' : m >= 60 && m % 60 === 
 // ─── 場次卡 ───
 export function eventMessage(ev, game, settings) {
   const cancelled = ev.status === 'cancelled';
-  const need = `${ev.players.length}/${capOf(ev, game)}`;
+  const need = countText(ev, game);
   const embed = new EmbedBuilder()
     .setColor(cancelled ? 0x64748b : SKY_DARK)
     .setTitle(cancelled ? `❌ 已取消｜${game.name}` : game.name)
@@ -224,7 +224,7 @@ export function digestMessage(events, gamesById, guildId) {
     lines.push(`**${tag}　${m}/${dd}**`);
     for (const { e, g } of list) {
       const link = e.message_id ? `[${g.name}](${msgLink(guildId, e.channel_id, e.message_id)})` : g.name;
-      lines.push(`> \`${hm(e.starts_at)}\`　${link}　${e.players.length}/${capOf(e, g)} 人・${ts(e.starts_at, 'R')}`);
+      lines.push(`> \`${hm(e.starts_at)}\`　${link}　${countText(e, g).replace(/ 人$/, '')} 人・${ts(e.starts_at, 'R')}`);
     }
     lines.push('');
   }
@@ -238,7 +238,7 @@ export function overviewMessage(events, gamesById) {
   const lines = events.map((e) => {
     const g = gamesById[e.game_id];
     if (!g) return null;
-    const cnt = `${e.players.length}/${capOf(e, g)}`;
+    const cnt = countText(e, g);
     return `**${dayLabel(e.starts_at)} ${hm(e.starts_at)}**　${g.name}　${cnt}${e.note ? `\n　⚠️ ${e.note}` : ''}`;
   }).filter(Boolean);
   const embed = new EmbedBuilder().setColor(GOLD).setTitle('📅 場次總覽')

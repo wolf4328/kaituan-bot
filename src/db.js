@@ -59,4 +59,6 @@ export async function insertEvent(row) {
   }
   throw new Error(`資料庫錯誤：${error.message}`);
 }
+export const OPEN_CAP = 999; // 直接開的場次：不限人數，大家自由參加
 export const capOf = (ev, game) => ev.cap || game.cap;
+export const countText = (ev, game) => (capOf(ev, game) >= OPEN_CAP ? `${ev.players.length} 人` : `${ev.players.length}/${capOf(ev, game)}`);

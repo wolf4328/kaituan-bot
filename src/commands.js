@@ -46,10 +46,11 @@ export const commands = [
       .addStringOption((o) => o.setName('時間').setDescription('例如 21:30').setRequired(true))
       .addStringOption((o) => o.setName('日期').setDescription('要改日期才填，例如 11/22')))
     .addSubcommand((s) => s.setName('取消').setDescription('取消場次，會通知參加的人').addStringOption((o) => eventOpt(o)))
-    .addSubcommand((s) => s.setName('直接開').setDescription('跳過投票直接開一場')
-      .addStringOption((o) => gameOpt(o))
+    .addSubcommand((s) => s.setName('直接開').setDescription('跳過投票直接開一場，新遊戲直接打名字就好')
+      .addStringOption((o) => o.setName('遊戲').setDescription('從選單選，或直接打新遊戲名稱').setRequired(true).setAutocomplete(true).setMaxLength(60))
       .addStringOption((o) => o.setName('日期').setDescription('例如 11/22').setRequired(true))
-      .addStringOption((o) => o.setName('時間').setDescription('例如 21:00').setRequired(true))),
+      .addStringOption((o) => o.setName('時間').setDescription('例如 21:00').setRequired(true))
+      .addStringOption((o) => o.setName('封面').setDescription('選填：貼 Steam 商店網址當封面（不填會自動用名稱找）').setMaxLength(500))),
 
   new SlashCommandBuilder().setName('我的場次').setDescription('看自己接下來參加的場次'),
   new SlashCommandBuilder().setName('月曆').setDescription('叫出開團月曆（只有你看得到）')
