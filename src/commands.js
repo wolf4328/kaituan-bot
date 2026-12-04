@@ -50,7 +50,7 @@ export const commands = [
       .addStringOption((o) => o.setName('遊戲').setDescription('從選單選，或直接打新遊戲名稱').setRequired(true).setAutocomplete(true).setMaxLength(60))
       .addStringOption((o) => o.setName('日期').setDescription('格式：月/日，例如 12/5').setRequired(true))
       .addStringOption((o) => o.setName('時間').setDescription('例如 21:00、晚上9點、9pm').setRequired(true))
-      .addStringOption((o) => o.setName('封面').setDescription('選填：貼 Steam 商店網址當封面（不填會自動用名稱找）').setMaxLength(500))),
+      .addStringOption((o) => o.setName('介紹').setDescription('選填：遊戲介紹，會顯示在場次卡上').setMaxLength(300))),
 
   new SlashCommandBuilder().setName('我的場次').setDescription('看自己接下來參加的場次'),
   new SlashCommandBuilder().setName('月曆').setDescription('叫出開團月曆（只有你看得到）')

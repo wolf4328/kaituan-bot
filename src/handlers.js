@@ -670,10 +670,11 @@ async function eventCmd(i, sub, settings) {
     i.reply = (p) => i.editReply(p);
     // 找不到就直接建立新遊戲（不記團員、不設全員制）
     const g = (await pickGameExact(i)) || await q(sb.from('games').insert({ guild_id: i.guildId, name: (i.options.getString('遊戲') || '').trim().slice(0, 60), mode: 'min', min_players: 1, cap: 25, weekly_target: 0 }).select().single());
-    const coverIn = i.options.getString('封面');
-    if (coverIn || !g.image_url) {
-      try { g.image_url = await resolveCover(g, coverIn); await q(sb.from('games').update({ image_url: g.image_url }).eq('id', g.id)); } catch (e) { console.warn('封面處理失敗', e.message); }
+    if (!g.image_url) {
+      try { g.image_url = await resolveCover(g); await q(sb.from('games').update({ image_url: g.image_url }).eq('id', g.id)); } catch (e) { console.warn('封面處理失敗', e.message); }
     }
+    const intro = (i.options.getString('介紹') || '').trim();
+    if (intro) { g.description = intro; await q(sb.from('games').update({ description: intro }).eq('id', g.id)); }
     const mem = (await q(sb.from('game_members').select('user_id').eq('game_id', g.id))).map((m) => m.user_id);
     const qd = { guildId: i.guildId, gameId: g.id, when: when.toISOString(), players: mem.slice(0, 25), autoJoin: true, remindDefault: settings.remind_minutes };
     await i.editReply(quickView(qd, g));
