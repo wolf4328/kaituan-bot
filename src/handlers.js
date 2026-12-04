@@ -14,7 +14,7 @@ import {
   tp, mk, ymd, fromYmd, dayLabel, hm, full, ts, addDays, todayStart, parseHM, parseMD, withTime, pad, WD, TIME_HINT,
 } from './time.js';
 import { renderMonth, monthKey } from './calendar.js';
-import { resolveCover, steamAppId } from './cover.js';
+import { resolveCover, steamAppId, fillGameInfo } from './cover.js';
 import { VERSION, STARTED } from './version.js';
 
 const E = MessageFlags.Ephemeral;
@@ -296,6 +296,10 @@ async function pollCmd(i, sub, settings) {
         await q(sb.from('games').update({ image_url: game.image_url }).eq('id', game.id));
       } catch (e) { console.warn('封面處理失敗', e.message); }
     }
+    try {
+      const patch = await fillGameInfo(game);
+      if (Object.keys(patch).length) { Object.assign(game, patch); await q(sb.from('games').update(patch).eq('id', game.id)); }
+    } catch (e) { console.warn('介紹處理失敗', e.message); }
     const roster = await q(sb.from('game_members').select('*').eq('game_id', game.id));
     const draft = {
       guildId: i.guildId, gameId: game.id,
@@ -670,11 +674,10 @@ async function eventCmd(i, sub, settings) {
     i.reply = (p) => i.editReply(p);
     // 找不到就直接建立新遊戲（不記團員、不設全員制）
     const g = (await pickGameExact(i)) || await q(sb.from('games').insert({ guild_id: i.guildId, name: (i.options.getString('遊戲') || '').trim().slice(0, 60), mode: 'min', min_players: 1, cap: 25, weekly_target: 0 }).select().single());
-    if (!g.image_url) {
-      try { g.image_url = await resolveCover(g); await q(sb.from('games').update({ image_url: g.image_url }).eq('id', g.id)); } catch (e) { console.warn('封面處理失敗', e.message); }
-    }
-    const intro = (i.options.getString('介紹') || '').trim();
-    if (intro) { g.description = intro; await q(sb.from('games').update({ description: intro }).eq('id', g.id)); }
+    try {
+      const patch = await fillGameInfo(g);
+      if (Object.keys(patch).length) { Object.assign(g, patch); await q(sb.from('games').update(patch).eq('id', g.id)); }
+    } catch (e) { console.warn('封面／介紹處理失敗', e.message); }
     const mem = (await q(sb.from('game_members').select('user_id').eq('game_id', g.id))).map((m) => m.user_id);
     const qd = { guildId: i.guildId, gameId: g.id, when: when.toISOString(), players: mem.slice(0, 25), autoJoin: true, remindDefault: settings.remind_minutes };
     await i.editReply(quickView(qd, g));

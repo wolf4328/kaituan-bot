@@ -71,3 +71,26 @@ export async function resolveCover(game, input) {
   const seed = [...game.name].reduce((n, ch) => n + ch.charCodeAt(0), 0);
   return uploadBanner(game.id, await makeBanner(game.short || game.name, seed));
 }
+
+// 抓 Steam 的簡短介紹（優先繁中，沒有的話 Steam 會給英文）
+const decode = (t) => t.replace(/<[^>]+>/g, '').replace(/&quot;/g, '"').replace(/&amp;/g, '&').replace(/&#39;|&apos;/g, "'").replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&nbsp;/g, ' ').trim();
+export async function steamDescription(appid) {
+  try {
+    const r = await fetch(`https://store.steampowered.com/api/appdetails?appids=${appid}&l=tchinese&cc=TW`, { signal: AbortSignal.timeout(5000) });
+    if (!r.ok) return null;
+    const j = await r.json();
+    const t = j?.[appid]?.data?.short_description;
+    return t ? decode(t).slice(0, 300) : null;
+  } catch (e) { console.warn('Steam 介紹抓取失敗', e.message); return null; }
+}
+// 遊戲還沒有封面或介紹時自動補上，回傳要更新的欄位
+export async function fillGameInfo(game) {
+  const patch = {};
+  if (!game.image_url) patch.image_url = await resolveCover(game);
+  if (!game.description) {
+    const appid = steamAppId(patch.image_url || game.image_url) || (await steamSearch(game.name))?.appid;
+    const desc = appid ? await steamDescription(appid) : null;
+    if (desc) patch.description = desc;
+  }
+  return patch;
+}
