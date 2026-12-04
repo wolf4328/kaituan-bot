@@ -663,7 +663,7 @@ async function eventCmd(i, sub, settings) {
   if (sub === '直接開') {
     if (!settings.channel_id) return i.reply({ content: '請先用 `/設定` 指定開團頻道。', flags: E });
     const date = parseMD(i.options.getString('日期')); const t = parseHM(i.options.getString('時間'));
-    if (!date || !t) return i.reply({ content: `日期或時間格式不對。日期例如 \`11/22\`；時間${TIME_HINT.slice(2)}。`, flags: E });
+    if (!date || !t) return i.reply({ content: `日期或時間格式不對。日期請用「月/日」，例如 \`12/5\`；時間${TIME_HINT.slice(2)}。`, flags: E });
     const when = withTime(date, t);
     if (when.getTime() < Date.now()) return i.reply({ content: '這個時間已經過了。', flags: E });
     await i.deferReply({ flags: E });
@@ -689,7 +689,7 @@ async function eventCmd(i, sub, settings) {
     const t = parseHM(i.options.getString('時間'));
     const ds = i.options.getString('日期');
     const date = ds ? parseMD(ds) : new Date(ev.starts_at);
-    if (!t || !date) return i.reply({ content: `日期或時間格式不對。日期例如 \`11/22\`；時間${TIME_HINT.slice(2)}。`, flags: E });
+    if (!t || !date) return i.reply({ content: `日期或時間格式不對。日期請用「月/日」，例如 \`12/5\`；時間${TIME_HINT.slice(2)}。`, flags: E });
     const when = withTime(date, t);
     await i.deferReply({ flags: E });
     const upd = await q(sb.from('events').update({ starts_at: when.toISOString(), reminded: false }).eq('id', ev.id).select().single());
