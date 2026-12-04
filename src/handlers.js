@@ -11,7 +11,7 @@ import {
 import { loadPoll, status, defaultPickTime, gameLabel, yesOn, pending } from './logic.js';
 import { votePanel, planPanel, eventMessage, pollMessage, whoPanel, msgLink, SKY, REMIND_OPTS, remindText } from './render.js';
 import {
-  tp, mk, ymd, fromYmd, dayLabel, hm, full, ts, addDays, todayStart, parseHM, parseMD, withTime, pad, WD,
+  tp, mk, ymd, fromYmd, dayLabel, hm, full, ts, addDays, todayStart, parseHM, parseMD, withTime, pad, WD, TIME_HINT,
 } from './time.js';
 import { renderMonth, monthKey } from './calendar.js';
 import { resolveCover, steamAppId } from './cover.js';
@@ -663,7 +663,7 @@ async function eventCmd(i, sub, settings) {
   if (sub === '直接開') {
     if (!settings.channel_id) return i.reply({ content: '請先用 `/設定` 指定開團頻道。', flags: E });
     const date = parseMD(i.options.getString('日期')); const t = parseHM(i.options.getString('時間'));
-    if (!date || !t) return i.reply({ content: '日期或時間格式不對，例如日期 `11/22`、時間 `21:00`。', flags: E });
+    if (!date || !t) return i.reply({ content: `日期或時間格式不對。日期例如 \`11/22\`；時間${TIME_HINT.slice(2)}。`, flags: E });
     const when = withTime(date, t);
     if (when.getTime() < Date.now()) return i.reply({ content: '這個時間已經過了。', flags: E });
     await i.deferReply({ flags: E });
@@ -689,7 +689,7 @@ async function eventCmd(i, sub, settings) {
     const t = parseHM(i.options.getString('時間'));
     const ds = i.options.getString('日期');
     const date = ds ? parseMD(ds) : new Date(ev.starts_at);
-    if (!t || !date) return i.reply({ content: '日期或時間格式不對，例如日期 `11/22`、時間 `21:30`。', flags: E });
+    if (!t || !date) return i.reply({ content: `日期或時間格式不對。日期例如 \`11/22\`；時間${TIME_HINT.slice(2)}。`, flags: E });
     const when = withTime(date, t);
     await i.deferReply({ flags: E });
     const upd = await q(sb.from('events').update({ starts_at: when.toISOString(), reminded: false }).eq('id', ev.id).select().single());
@@ -803,9 +803,9 @@ async function modal(i) {
     const settings = await getSettings(draft.guildId);
     const game = await getGame(draft.gameId);
     const v = i.fields.getTextInputValue('t');
-    const date = parseMD(v), t = parseHM(v.replace(/^\s*[\d/-]+/, ''));
+    const date = parseMD(v), t = parseHM(v.replace(/^\s*[\d/-]+\s*([（(][一二三四五六日][）)])?/, ''));
     draft.panel = i;
-    if (!date || !t) return i.update(draftView(draft, game, settings, '⚠️ 截止時間格式不對，例如 `11/19 20:00`。'));
+    if (!date || !t) return i.update(draftView(draft, game, settings, '⚠️ 截止時間格式不對，例如 `11/19 20:00` 或 `11/19 晚上8點`。'));
     const when = withTime(date, t);
     if (when.getTime() <= Date.now() + 60000) return i.update(draftView(draft, game, settings, '⚠️ 截止時間要在現在之後。'));
     draft.dl = 'custom'; draft.customDeadline = when.toISOString();
@@ -816,7 +816,7 @@ async function modal(i) {
     if (!draft) return i.reply({ content: '這個設定已經過期了，請重新 `/開團 發起`。', flags: E });
     const settings = await getSettings(draft.guildId);
     for (const line of i.fields.getTextInputValue('t').split('\n')) {
-      const d = parseMD(line); const t = parseHM(line.replace(/^\s*[\d/-]+/, ''));
+      const d = parseMD(line); const t = parseHM(line.replace(/^\s*[\d/-]+\s*([（(][一二三四五六日][）)])?/, ''));
       if (d && t && draft.dates.includes(ymd(d))) draft.times[ymd(d)] = `${pad(t[0])}:${pad(t[1])}`;
     }
     draft.panel = i;
@@ -829,7 +829,9 @@ async function modal(i) {
     const picks = sortedPicks(d);
     const lines = i.fields.getTextInputValue('t').split('\n').filter((l) => l.trim());
     for (let k = 0; k < picks.length && k < lines.length; k++) {
-      const t = parseHM((lines[k].match(/(\d{1,2}\s*[:：]\s*\d{2})\s*$/) || [])[1]);
+      const gname = d.games.find((g) => g.id === picks[k].game_id)?.name || '';
+      const at = gname ? lines[k].lastIndexOf(gname) : -1;
+      const t = parseHM(at >= 0 ? lines[k].slice(at + gname.length) : (lines[k].match(/(\d{1,2}\s*[:：]\s*\d{2})\s*$/) || [])[1]);
       if (!t) continue;
       const when = withTime(new Date(picks[k].starts_at), t);
       await q(sb.from('plan_picks').update({ starts_at: when.toISOString() }).eq('poll_id', pollId).eq('slot_id', picks[k].slot_id).eq('game_id', picks[k].game_id));
@@ -878,7 +880,7 @@ async function component(i) {
         const base = draft.customDeadline ? new Date(draft.customDeadline) : addDays(todayStart(), 1);
         const p = tp(base);
         return i.showModal(new ModalBuilder().setCustomId('draftdl').setTitle('自訂截止時間').addComponents(
-          new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('t').setLabel('日期和時間，例如 11/19 20:00').setStyle(TextInputStyle.Short)
+          new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('t').setLabel('日期和時間，例如 11/19 20:00 或 11/19 晚上8點').setStyle(TextInputStyle.Short)
             .setValue(`${p.m}/${p.d} ${draft.customDeadline ? hm(base) : '23:59'}`)),
         ));
       }
@@ -888,7 +890,7 @@ async function component(i) {
     if (act === 'time') {
       const lines = [...draft.dates].sort().map((k) => { const p = tp(fromYmd(k)); return `${p.m}/${p.d}（${WD[p.wd]}） ${timeOf(draft, k, settings)}`; }).join('\n');
       return i.showModal(new ModalBuilder().setCustomId('drafttime').setTitle('調整每天的開打時間').addComponents(
-        new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('t').setLabel('只改後面的時間，例如 22:00').setStyle(TextInputStyle.Paragraph).setValue(lines)),
+        new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('t').setLabel('只改後面的時間，例如 22:00 或 晚上10點').setStyle(TextInputStyle.Paragraph).setValue(lines)),
       ));
     }
     if (act === 'req') {
